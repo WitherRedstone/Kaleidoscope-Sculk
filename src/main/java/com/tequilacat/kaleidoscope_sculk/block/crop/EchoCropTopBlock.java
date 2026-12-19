@@ -2,12 +2,10 @@ package com.tequilacat.kaleidoscope_sculk.block.crop;
 
 import com.tequilacat.kaleidoscope_sculk.init.KSItems;
 import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -15,7 +13,9 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.StateDefinition;
 import net.minecraft.world.level.block.state.properties.IntegerProperty;
 import net.minecraft.world.level.storage.loot.LootParams;
+import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
 import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
@@ -26,7 +26,8 @@ import java.util.List;
  * 回响作物（上半部分）。
  * <p>
  * 没有碰撞体积且不可见，只跟随下半部分存在；收获后让下半部分回退到第三生长阶段。
- * 若下方不存在回响作物，则放置或相邻方块变化时自动销毁。
+ * 若下方不存在回响作物，或下方回响作物不再成熟（如被收获回退为幼苗），
+ * 则放置或相邻方块变化时自动销毁，避免残留的成熟上半部分被再次打出果实。
  */
 public class EchoCropTopBlock extends Block {
 
@@ -124,7 +125,7 @@ public class EchoCropTopBlock extends Block {
     /**
      * 获取方块掉落物。
      * <p>
-     * 仅在成熟时掉落幽匿菠萝，未成熟时无掉落。
+     * 仅在自身成熟且下方仍是成熟回响作物时掉落幽匿菠萝。
      *
      * @param state   方块状态
      * @param builder 掉落参数构建器
@@ -132,10 +133,15 @@ public class EchoCropTopBlock extends Block {
      */
     @Override
     public List<ItemStack> getDrops(BlockState state, LootParams.Builder builder) {
-        if (state.getValue(AGE) >= MATURE_AGE) {
-            return List.of(new ItemStack(KSItems.SCULK_PINAPPLE.get()));
+        if (state.getValue(AGE) < MATURE_AGE) {
+            return List.of();
         }
-        return List.of();
+        Vec3 origin = builder.getParameter(LootContextParams.ORIGIN);
+        BlockPos pos = BlockPos.containing(origin);
+        if (!hasMatureCropBelow(builder.getLevel(), pos)) {
+            return List.of();
+        }
+        return List.of(new ItemStack(KSItems.SCULK_PINAPPLE.get()));
     }
 
     /**
@@ -155,30 +161,33 @@ public class EchoCropTopBlock extends Block {
                               BlockEntity blockEntity, ItemStack tool) {
         super.playerDestroy(level, player, pos, state, blockEntity, tool);
 
-        if (!level.isClientSide && state.getValue(AGE) >= MATURE_AGE) {
+        if (!level.isClientSide && state.getValue(AGE) >= MATURE_AGE && hasMatureCropBelow(level, pos)) {
             BlockPos belowPos = pos.below();
             BlockState belowState = level.getBlockState(belowPos);
-            if (belowState.getBlock() instanceof EchoCropBlock) {
-                level.setBlock(belowPos, belowState.setValue(EchoCropBlock.AGE, HARVEST_RESET_AGE), Block.UPDATE_ALL);
-            }
+            level.setBlock(belowPos, belowState.setValue(EchoCropBlock.AGE, HARVEST_RESET_AGE), Block.UPDATE_ALL);
         }
     }
 
     /**
-     * 判断下方是否存在回响作物。
+     * 判断下方是否存在成熟的回响作物。
+     * <p>
+     * 上半部分只在下半部分成熟时才有意义：作物被收获回退为幼苗后，
+     * 下半部分仍是 EchoCropBlock，但已不再成熟，此时必须视为无支撑并自毁。
      *
      * @param level 方块获取器
      * @param pos   方块位置
-     * @return 下方为回响作物时返回 true
+     * @return 下方为成熟回响作物时返回 true
      */
-    private static boolean hasCropBelow(BlockGetter level, BlockPos pos) {
-        return level.getBlockState(pos.below()).getBlock() instanceof EchoCropBlock;
+    private static boolean hasMatureCropBelow(BlockGetter level, BlockPos pos) {
+        BlockState belowState = level.getBlockState(pos.below());
+        return belowState.getBlock() instanceof EchoCropBlock
+                && belowState.getValue(EchoCropBlock.AGE) >= MATURE_AGE;
     }
 
     /**
      * 放置时检查下方作物。
      * <p>
-     * 下方不存在回响作物时立即销毁自身。
+     * 下方不存在成熟回响作物时立即销毁自身。
      *
      * @param state    方块状态
      * @param level    世界
@@ -190,7 +199,7 @@ public class EchoCropTopBlock extends Block {
     public void onPlace(BlockState state, Level level, BlockPos pos, BlockState oldState, boolean isMoving) {
         super.onPlace(state, level, pos, oldState, isMoving);
 
-        if (!hasCropBelow(level, pos)) {
+        if (!hasMatureCropBelow(level, pos)) {
             level.destroyBlock(pos, false);
         }
     }
@@ -210,7 +219,7 @@ public class EchoCropTopBlock extends Block {
     @Override
     public void neighborChanged(BlockState state, Level level, BlockPos pos, Block neighborBlock,
                                 BlockPos neighborPos, boolean isMoving) {
-        if (!hasCropBelow(level, pos)) {
+        if (!hasMatureCropBelow(level, pos)) {
             level.destroyBlock(pos, false);
         }
         super.neighborChanged(state, level, pos, neighborBlock, neighborPos, isMoving);
